@@ -1,0 +1,9 @@
+target/
+.idea/
+*.iml
+.env
+*.class
+.vscode/
+*.log
+Thumbs.db
+desktop.ini
