@@ -4,6 +4,8 @@ import jakarta.validation.Valid;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -21,17 +23,20 @@ public class TicketController {
         this.repo = repo;
     }
 
-    // X-Tenant-Id is a placeholder; Phase 2 replaces it with a tenant claim from a JWT.
+    private UUID tenantOf(Jwt jwt) {
+        return UUID.fromString(jwt.getClaimAsString("tenant_id"));
+    }
+
     @PostMapping
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public Map<String, Object> create(@RequestHeader("X-Tenant-Id") UUID tenantId,
+    public Map<String, Object> create(@AuthenticationPrincipal Jwt jwt,
                                       @Valid @RequestBody CreateTicketRequest req) {
-        return Map.of("ticketId", service.create(tenantId, req), "status", "accepted");
+        return Map.of("ticketId", service.create(tenantOf(jwt), req), "status", "accepted");
     }
 
     @GetMapping
-    public List<Ticket> list(@RequestHeader("X-Tenant-Id") UUID tenantId) {
-        return repo.findByTenant(tenantId);
+    public List<Ticket> list(@AuthenticationPrincipal Jwt jwt) {
+        return repo.findByTenant(tenantOf(jwt));
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)

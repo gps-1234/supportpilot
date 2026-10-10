@@ -10,6 +10,11 @@ spring:
     consumer:
       group-id: classifier-service
       auto-offset-reset: earliest
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
 ollama:
   url: http://localhost:11434
   model: llama3.2:3b

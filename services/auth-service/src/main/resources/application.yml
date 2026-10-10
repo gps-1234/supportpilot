@@ -1,0 +1,17 @@
+server:
+  port: 8083
+spring:
+  application:
+    name: auth-service
+  datasource:
+    url: jdbc:postgresql://localhost:5432/supportpilot_auth
+    username: support
+    password: support
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+jwt:
+  secret: ${JWT_SECRET:dev-only-placeholder-change-me}
+  expiration-minutes: 60

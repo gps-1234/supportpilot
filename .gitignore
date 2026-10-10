@@ -1,9 +1,28 @@
+# Java
 target/
+*.class
+
+# Python
+venv/
+__pycache__/
+chroma_data/
+chroma_data_cache/
+mlruns/
+*.pyc
+
+# Node / React
+node_modules/
+dist/
+
+# IDE
 .idea/
 *.iml
-.env
-*.class
 .vscode/
-*.log
+
+# Secrets / env
+.env
+*.pem
+
+# OS
+.DS_Store
 Thumbs.db
-desktop.ini

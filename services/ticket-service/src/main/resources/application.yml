@@ -1,12 +1,15 @@
 server:
   port: 8081
+
 spring:
   application:
     name: ticket-service
+
   datasource:
     url: jdbc:postgresql://localhost:5432/supportpilot
     username: support
     password: support
+
   kafka:
     bootstrap-servers: localhost:9092
     producer:
@@ -14,3 +17,11 @@ spring:
     consumer:
       group-id: ticket-service
       auto-offset-reset: earliest
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+
+jwt:
+  secret: ${JWT_SECRET:dev-only-placeholder-change-me}

@@ -48,4 +48,15 @@ public class TicketRepository{
                 .query(Ticket.class)
                 .list();
     }
+
+    public int applyDraftReply(ReplyDraftedEvent e) {
+        return jdbc.sql("""
+                UPDATE tickets SET draft_reply = :draftReply, draft_sources = :sources
+                WHERE id = :id AND tenant_id = :tenantId""")
+                .param("draftReply", e.draftReply())
+                .param("sources", String.join(", ", e.sources()))
+                .param("id", e.ticketId())
+                .param("tenantId", e.tenantId())
+                .update();
+    }
 }
