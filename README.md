@@ -1,92 +1,109 @@
 # SupportPilot
 
-A multi-tenant customer support platform, built service-by-service to explore
-real distributed-systems trade-offs rather than just wiring frameworks
-together. `ticket-service` is the first piece: it owns ticket ingestion,
-tenant isolation, and the event contract the rest of the system builds on.
+SupportPilot is a customer support platform that automatically reads incoming support tickets, figures out what they're about (intent, priority, sentiment), and drafts a reply using AI — based on a company's own knowledge base — for a human agent to review before sending.
 
-## Architecture (current)
+I built this to learn and practice working with microservices, Kafka, and GenAI/RAG together in one project.
 
-**Status: `ticket-service` only.** The service that consumes `ticket.created`
-and produces `ticket.classified` (the actual AI classification step) doesn't
-exist in this repo yet -- `ClassifiedListener` is written and ready to
-consume that topic, but nothing publishes to it right now. That's the next
-piece being built, not an oversight in what's here.
+## How it works
 
-## What's built
+1. A customer submits a ticket through the API.
+2. `ticket-service` saves it and announces it on Kafka.
+3. `classifier-service` picks it up and labels it (intent, priority, sentiment) using a local LLM. If the LLM isn't available, it falls back to simple keyword rules so the ticket still gets processed.
+4. `rag-service` also picks it up, searches the company's knowledge base, and drafts a reply using an LLM, grounded in the retrieved documents.
+5. Everything gets saved back to the ticket in Postgres, and an agent can review it in the dashboard.
 
-**REST API** (`TicketController`)
-- `POST /api/tickets` -- creates a ticket, returns `202 Accepted` with the
-  generated `ticketId`. Tenant is passed via an `X-Tenant-Id` header.
-- `GET /api/tickets` -- lists tickets for the calling tenant.
-- An unrecognized `X-Tenant-Id` (one with no matching row in `tenants`)
-  surfaces as `404`, not a raw SQL error -- enforced by a foreign key
-  constraint at the DB layer and translated in `TicketController`'s
-  exception handler, not by an application-level tenant check.
+## Services
 
-**Ticket creation** (`TicketService`)
-- Inserts the ticket and publishes a `ticket.created` Kafka event inside the
-  same `@Transactional` method. The Kafka send is synchronous
-  (`kafka.send(...).join()`) -- if the broker doesn't ack, the exception
-  propagates and the DB insert rolls back.
+- **ticket-service** (Java, Spring Boot) — the main API: create tickets, list tickets, store results.
+- **classifier-service** (Java, Spring Boot) — labels tickets using an LLM, with a rule-based fallback.
+- **auth-service** (Java, Spring Boot) — login/signup, issues JWT tokens so each company only sees its own tickets.
+- **rag-service** (Python, FastAPI, LangChain) — searches the knowledge base and drafts replies.
+- **dashboard** (React) — simple UI to log in and see tickets update live.
 
-**Classification intake** (`ClassifiedListener`)
-- Listens on `ticket.classified`, and applies the result (`intent`,
-  `priority`, `sentiment`, `classifiedBy`) onto the ticket row.
+## Tech I used
 
-**Schema** (`db/migration`)
-- `tenants(id, name)`, `tickets(id, tenant_id FK, customer_email, subject,
-  body, status, intent, priority, sentiment, classified_by, created_at)`,
-  plus an index on `(tenant_id, created_at DESC)` for the list endpoint.
-- Classification fields live directly on `tickets` rather than a separate
-  table -- simpler to read, at the cost of losing history if a ticket is
-  ever reclassified. Acceptable for now; would revisit if reclassification
-  becomes a real requirement.
+- **Apache Kafka** — services talk to each other through events instead of calling each other directly.
+- **Spring Boot + Postgres** — REST APIs and data storage.
+- **JWT auth** — each request is tied to a company (tenant), so one company can't see another's data.
+- **LangChain + Chroma** — retrieval-augmented generation (RAG): finds relevant knowledge-base text and reranks it before generating an answer.
+- **Redis** — caches answers to similar questions so the same question isn't processed twice.
+- **MLflow** — logs how long retrieval/generation take and how confident the matches were.
+- **Docker** — Kafka, Postgres, Redis, Prometheus, and Grafana all run in containers.
+- **Prometheus + Grafana** — basic monitoring dashboards for each service.
+- **GitHub Actions** — automatically builds and tests the code on every push.
+- **Kubernetes manifests** — included to show how this could be deployed, though I'm running everything locally for now.
 
-## Design decisions worth knowing about
+## A few things I made sure to handle
 
-- **`X-Tenant-Id` header instead of a JWT claim.** This is a deliberate
-  Phase 1 placeholder (see the comment in `TicketController`) -- multi-tenancy
-  is enforced today by the header + DB foreign key, not by auth. Phase 2
-  replaces this with a tenant claim extracted from a verified JWT.
-- **Synchronous Kafka publish, coupled to the DB transaction.** Blocking on
-  `.join()` inside `create()` means a Kafka outage fails ticket creation
-  outright, rather than the ticket landing in Postgres while the event
-  publish is decoupled/retried separately (e.g. via an outbox table). This
-  trades resilience-during-Kafka-outages for a simpler guarantee: if a
-  ticket exists, an event for it was also durably published. Revisiting this
-  with an outbox pattern is a reasonable next step if Kafka availability
-  becomes a real concern.
-- **DB-level tenant enforcement, not application-level.** Relying on the
-  foreign key constraint (rather than checking tenant existence in code
-  first) means there's one source of truth for "does this tenant exist,"
-  and it's impossible for the check to drift out of sync with the schema.
+- If the LLM is down, the pipeline doesn't get stuck — it just uses simpler rules.
+- Failed messages don't get silently dropped — they retry a few times, then go to a separate "dead letter" topic so nothing is lost.
+- Each company's data (tickets, knowledge base, cached answers) is kept separate from every other company's.
+- The AI is told to only answer from the retrieved documents, and I wrote a small script that checks whether retrieval actually finds the right information, to catch bad answers early.
 
-## Running locally
+## Running it locally
 
+**You'll need:** Java 21, Maven, Python 3.12, Node.js, Docker Desktop, and optionally [Ollama](https://ollama.com) (`ollama pull llama3.2:3b`) for real AI responses — without it, the fallback rules still work.
+
+**1. Start Kafka, Postgres, Redis, Prometheus, Grafana**
 ```bash
-# from repo root
-docker compose -f infra/docker-compose.yml up -d   # Postgres + Kafka
-cd services/ticket-service
-mvn spring-boot:run
+cd infra
+docker compose up -d
+
+export MSYS_NO_PATHCONV=1   # only needed on Git Bash / Windows
+for t in ticket.created ticket.classified ticket.created.DLT ticket.reply.drafted; do
+  docker exec kafka /opt/kafka/bin/kafka-topics.sh \
+    --bootstrap-server localhost:9092 --create --topic $t --partitions 3 --replication-factor 1
+done
 ```
 
-Service runs on `localhost:8081`. Example request:
-
+**2. Set a shared secret for login tokens**
 ```bash
-curl -X POST localhost:8081/api/tickets \
+export JWT_SECRET="$(openssl rand -base64 32)"
+```
+
+**3. Start each service** (one per terminal)
+```bash
+cd services/auth-service        && mvn spring-boot:run   # port 8083
+cd services/ticket-service      && mvn spring-boot:run   # port 8081
+cd services/classifier-service  && mvn spring-boot:run   # port 8082
+
+cd services/rag-service
+python -m venv venv && source venv/Scripts/activate
+pip install -r requirements.txt
+uvicorn main:app --port 8084
+```
+
+**4. Add some knowledge base content**
+```bash
+curl -X POST http://localhost:8084/ingest \
+  -F "tenant_id=11111111-1111-1111-1111-111111111111" \
+  -F "text=Refund policy: Customers may request a refund within 30 days of purchase."
+```
+
+**5. Sign up, create a ticket, and check the result**
+```bash
+curl -X POST http://localhost:8083/api/auth/register \
   -H "Content-Type: application/json" \
-  -H "X-Tenant-Id: 11111111-1111-1111-1111-111111111111" \
-  -d '{"customerEmail":"a@b.com","subject":"Help","body":"My order is late"}'
+  -d '{"email":"agent@demo.co","password":"password123","tenantId":"11111111-1111-1111-1111-111111111111","role":"agent"}'
+# copy the token from the response
+
+curl -X POST http://localhost:8081/api/tickets \
+  -H "Content-Type: application/json" -H "Authorization: Bearer <token>" \
+  -d '{"customerEmail":"a@b.com","subject":"Refund question","body":"How long do I have to request a refund?"}'
+
+docker exec postgres psql -U support supportpilot \
+  -c "select subject, status, intent, draft_reply from tickets order by created_at desc limit 1;"
 ```
 
-(The demo tenant above is seeded by `V2__seed_demo_tenant.sql`.)
+**6. Optional: run the dashboard**
+```bash
+cd dashboard
+npm install
+npm run dev   # http://localhost:5173
+```
 
-## Roadmap
+## What I'd add next
 
-- [ ] Classifier service: consume `ticket.created`, call an LLM/classification
-      model, publish `ticket.classified`
-- [ ] Replace `X-Tenant-Id` header with JWT-based tenant resolution
-- [ ] Revisit synchronous Kafka publish if an outbox pattern becomes
-      necessary
-- [ ] Add integration tests around the Kafka publish/consume flow
+- Deploy it somewhere real (right now everything runs locally to keep it free).
+- Replace polling in the dashboard with real-time updates (WebSockets).
+- Make the "save to database, then publish to Kafka" step fully crash-safe (outbox pattern).
